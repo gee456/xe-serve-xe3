@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Build ALL xe-serve OpenCL kernels for:
-#   - bmg_g21 (Intel Arc Pro B50 / B60 / Arc B580 / B570)
-#   - bmg_g31 (Intel Arc Pro B65 / B70)
+#   - bmg_g21 (Intel Arc Pro B50 / B60 / Arc B580 / B570 — Xe2-HPG)
+#   - bmg_g31 (Intel Arc Pro B65 / B70 — Xe2-HPG)
+#   - ptl_h   (Intel Arc B390 8086:b080/b082/b084/b086 & Arc B370 — Xe3-LPG, auto-enabled when ocloc supports PTL)
+#   - ptl_u   (Intel Panther Lake-U 8086:b090/b0a0/b0b0 — Xe3-LPG, opt-in via AOT_DEVICES=ptl_u)
 #   - Portable SPIR-V (.spv) fallback for any other Intel Xe2/Xe3 GPU
-# Enforces hard 0-spill + exact kernel count gate via .ze_info on BOTH bmg_g21 and bmg_g31!
+# Enforces hard 0-spill + exact kernel count gate via .ze_info on every built AOT target!
+# Override targets with e.g. AOT_DEVICES=ptl_h (Xe3-LPG only) or AOT_DEVICES=bmg_g21,bmg_g31,ptl_h.
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build
@@ -172,24 +175,83 @@ def parse_stats(ze_yaml: str) -> dict[str, tuple[int, int]]:
             stats[kname] = (int(grf.group(1)), int(spill.group(1)) if spill else 0)
     return stats
 
+DEVICE_CANDIDATES = {
+    "bmg_g21": ("bmg_g21",),
+    "bmg_g31": ("bmg_g31",),
+    # Panther Lake Xe3-LPG: Arc B390 (8086:b080/b082/b084/b086) & Arc B370 (8086:b081/b083/b085/b087)
+    "ptl_h":   ("ptl_h", "ptl-h", "30.0.4", "ptl"),
+    # Panther Lake-U Xe3-LPG (8086:b090/b0a0/b0b0)
+    "ptl_u":   ("ptl_u", "ptl-u", "30.1.0"),
+    "ptl":     ("ptl", "ptl_h", "ptl-h", "30.0.4"),
+}
+
+def probe_ocloc_device(ocloc_bin: str, tag: str) -> str | None:
+    override = os.environ.get(f"OCLOC_DEVICE_OVERRIDE_{tag.upper()}", "").strip()
+    candidates = (override,) if override else DEVICE_CANDIDATES.get(tag, (tag,))
+    probe_cl = outdir / "_probe_arch.cl"
+    probe_cl.write_text("kernel void _xe_probe(global int* p) { if (get_global_id(0) == 0) p[0] = 1; }\n")
+    try:
+        for cand in candidates:
+            r = subprocess.run(
+                [ocloc_bin, "compile", "-file", str(probe_cl), "-device", cand, "-64",
+                 "--format", "zebin", "-output", "_probe_arch", "-output_no_suffix",
+                 "-out_dir", str(outdir), "-options", "-cl-std=CL3.0"],
+                capture_output=True, text=True,
+            )
+            if r.returncode == 0:
+                return cand
+        return None
+    finally:
+        for p in outdir.glob("_probe_arch*"):
+            p.unlink(missing_ok=True)
+
 ocloc_bin = os.environ.get("OCLOC", "ocloc")
 only = {x.strip() for x in os.environ.get("ONLY_STEMS", "").split(",") if x.strip()}
 unknown = only - {t[0] for t in TARGETS}
 if unknown:
     raise SystemExit(f"Unknown ONLY_STEMS: {sorted(unknown)}")
+
+aot_env = os.environ.get("AOT_DEVICES", "auto").strip()
+resolved_devs: list[tuple[str, str]] = []
+if not aot_env or aot_env.lower() == "auto":
+    for tag in ("bmg_g21", "bmg_g31"):
+        resolved_devs.append((tag, tag))
+    ptl_cand = probe_ocloc_device(ocloc_bin, "ptl_h")
+    if ptl_cand is not None:
+        resolved_devs.append(("ptl_h", ptl_cand))
+        print(f"[INFO] Xe3-LPG Panther Lake detected in {ocloc_bin} -> building ptl_h (via -device {ptl_cand})")
+    else:
+        print(f"[INFO] {ocloc_bin} does not support Xe3-LPG (ptl_h); building Xe2 AOT + portable SPIR-V (.spv)")
+else:
+    req_tags = [x.strip() for x in aot_env.split(",") if x.strip()]
+    if not req_tags:
+        raise SystemExit("AOT_DEVICES is empty")
+    for tag in req_tags:
+        cand = probe_ocloc_device(ocloc_bin, tag)
+        if cand is None:
+            raise SystemExit(
+                f"Requested AOT device '{tag}' is not supported by {ocloc_bin} "
+                f"(tried: {DEVICE_CANDIDATES.get(tag, (tag,))}). "
+                f"For Xe3-LPG Panther Lake / Arc B390, install intel-ocloc from compute-runtime 26.01+ "
+                f"or set OCLOC_DEVICE_OVERRIDE_{tag.upper()}=<ocloc-target>."
+            )
+        resolved_devs.append((tag, cand))
+        if cand != tag:
+            print(f"[INFO] Resolved AOT device {tag} -> ocloc -device {cand}")
+
 for stem, cl_file, opts, expected_n, check_all, dec_prefixes in TARGETS:
     if only and stem not in only: continue
     spv_saved = False
-    for dev in ("bmg_g21", "bmg_g31"):
+    for dev, ocloc_dev in resolved_devs:
         out_name = f"{stem}_{dev}"
         r = subprocess.run(
-            [ocloc_bin, "compile", "-file", cl_file, "-device", dev, "-64",
+            [ocloc_bin, "compile", "-file", cl_file, "-device", ocloc_dev, "-64",
              "--format", "zebin", "-output", out_name, "-output_no_suffix",
              "-out_dir", str(outdir), "-options", opts],
             capture_output=True, text=True
         )
         if r.returncode != 0:
-            raise SystemExit(f"ocloc FAILED for {stem} on {dev}:\n{r.stdout}\n{r.stderr}")
+            raise SystemExit(f"ocloc FAILED for {stem} on {dev} (-device {ocloc_dev}):\n{r.stdout}\n{r.stderr}")
         bin_path = outdir / f"{out_name}.bin"
         spv_path = outdir / f"{out_name}.spv"
         stats = parse_stats(ze_info_text(bin_path.read_bytes()))
@@ -203,18 +265,21 @@ for stem, cl_file, opts, expected_n, check_all, dec_prefixes in TARGETS:
             if len(checked_keys) == 0:
                 raise SystemExit(f"DISPATCHED KERNEL FILTER EMPTY on {stem} ({dev})")
             checked = len(checked_keys)
-            spills = {k: sp for k, (g, sp) in stats.items()
-                      if k.startswith(dec_prefixes) and (g != 128 or sp != 0)}
+            # Xe2 uses fixed 128/256 GRF; Xe3 adds Variable Registers per Thread (VRT) so <=128 GRF
+            # (e.g. 64/96/128) is valid and yields equal or higher occupancy while still blocking >128 GRF.
+            spills = {k: (g, sp) for k, (g, sp) in stats.items()
+                      if k.startswith(dec_prefixes) and (g > 128 or sp != 0)}
         if spills:
             raise SystemExit(f"HARD 0-SPILL GATE FAILED on {stem} ({dev}): {spills}")
         shutil.copy2(bin_path, root / f"{out_name}.bin")
         if spv_path.exists() and not spv_saved:
             shutil.copy2(spv_path, root / f"{stem}.spv")
             spv_saved = True
-        print(f"  [PASS] {stem:26s} | {dev} | {checked:2d}/{len(stats):2d} checked kernels | 0 spills | {bin_path.stat().st_size // 1024:4d} KiB")
+        print(f"  [PASS] {stem:26s} | {dev:7s} | {checked:2d}/{len(stats):2d} checked kernels | 0 spills | {bin_path.stat().st_size // 1024:4d} KiB")
     assert spv_saved, f"SPIR-V not emitted for {stem}"
     spv_kb = (root / (stem + ".spv")).stat().st_size // 1024
     print(f"  [SPV ] {stem}.spv ({spv_kb} KiB)")
 
-print(f"\n{len(only) or len(TARGETS)} KERNEL MODULE(S) BUILT & DISPATCHED-KERNEL 0-SPILL VERIFIED FOR bmg_g21 + bmg_g31 + SPIR-V!")
+dev_summary = " + ".join(dev for dev, _ in resolved_devs)
+print(f"\n{len(only) or len(TARGETS)} KERNEL MODULE(S) BUILT & DISPATCHED-KERNEL 0-SPILL VERIFIED FOR {dev_summary} + SPIR-V!")
 INNER_PY

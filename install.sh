@@ -59,7 +59,7 @@ if [ -e /dev/dri/renderD128 ] && [ ! -r /dev/dri/renderD128 ]; then
   echo "          Run: sudo usermod -aG render,video $USER && newgrp render" >&2
 fi
 
-echo "==> Checking Xe2 kernel binaries (AOT bmg_g21 + bmg_g31 + portable SPIR-V)..."
+echo "==> Checking Xe2/Xe3 kernel binaries (AOT bmg_g21 + bmg_g31 [+ ptl_h] + portable SPIR-V)..."
 # Every module kernels/build_all.sh builds (tests/test_kernel_manifest.py keeps the two lists equal).
 KERNEL_STEMS="xe2_ops inkling2_ops qwen3_gdn qwen3_dflash2 qwen4_dflash2 qwen4_dflash2_decode128 dflash_xmx inkling2_dspark xebit3_kernels xebit3_kernels_decode128 hf_int4_kernels hf_int4_kernels_decode128 qwen4_ops qwen4_ops_decode128 qwen4_kv_int4 qwen4_kv_int4_decode128 qwen4_kv_manifold qwen4_kv_manifold_decode128 qwen4_loop qwen4_vision qwen4_moe_kernels qwen4_moe_kernels_decode128 qwen4_i8_tiers qwen4_i8_tiers_decode128 qwen4_multislot"
 # Prints the first module that lacks a binary in the given directory (default: kernels).
@@ -135,7 +135,7 @@ download_kernels() {
 
 if [ "$need_kernels" -eq 1 ]; then
   if command -v ocloc >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
-    echo "==> Building all 25 Xe2 kernel modules locally with ocloc (0-spill verified)..."
+    echo "==> Building all 25 Xe2/Xe3 kernel modules locally with ocloc (0-spill verified)..."
     if bash kernels/build_all.sh; then
       echo "$SRC_SHA" > kernels/.src_sha256
     else
@@ -148,7 +148,12 @@ if [ "$need_kernels" -eq 1 ]; then
     download_kernels
   fi
 else
-  echo "    Found all 25 compiled kernel modules (bmg_g21 + bmg_g31 + SPIR-V) in kernels/."
+  if [ -f "kernels/qwen4_ops_ptl_h.bin" ]; then
+    echo "    Found all 25 compiled kernel modules (bmg_g21 + bmg_g31 + ptl_h + SPIR-V) in kernels/."
+  else
+    echo "    Found all 25 compiled kernel modules (bmg_g21 + bmg_g31 + SPIR-V) in kernels/."
+    echo "    (On Xe3-LPG Panther Lake / Arc B390, portable SPIR-V JIT works out of the box, or run: AOT_DEVICES=ptl_h bash kernels/build_all.sh)"
+  fi
 fi
 
 echo "==> Building xe-serve (Release)..."

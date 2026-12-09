@@ -1451,10 +1451,7 @@ void Qwen4Engine::load_kernels(const std::string& kdir) {
 }
 
 void Qwen4Engine::load_multislot_kernels() {
-    const bool aot = !l0_.force_spirv_ && !l0_.arch_tag_.empty() &&
-                     std::ifstream(kernel_dir_ + "/qwen4_multislot_" + l0_.arch_tag_ + ".bin", std::ios::binary).good();
-    const bool spv = std::ifstream(kernel_dir_ + "/qwen4_multislot.spv", std::ios::binary).good();
-    if (!aot && !spv) {
+    if (!l0_.has_module(kernel_dir_, "qwen4_multislot")) {
         if (tp_rank_ == 0)
             std::fprintf(stderr, "[Qwen4] Notice: kernel pack has no qwen4_multislot module; multi-slot decode keeps per-slot launches (rebuild: bash kernels/build_all.sh).\n");
         return;
@@ -5166,7 +5163,18 @@ void Qwen4Engine::init_moe_cache() {
     // 4. Host side. Full mirror: every routed expert pinned in host RAM, one array per (layer, tensor). Capped (--moe-host-gb
     //    below the routed size, or auto without the RAM for a mirror): tier 2 = a pinned LRU of whole experts filled by decode
     //    misses, tier 3 = reads from the checkpoint shards, and a bounce ring of 2W slots for prefill misses.
-    const uint64_t mem_avail = mem_available_bytes();
+    //    On integrated GPUs (unified system memory, e.g. Panther Lake Arc B390), the GPU MoE slabs allocated in step 5
+    //    below consume the same physical RAM as MemAvailable, so reserve their planned footprint up front.
+    uint64_t planned_vram_slab_bytes = 0;
+    for (size_t c = 0; c < groups.size(); ++c) {
+        for (const auto& t : plan[groups[c][0]]) {
+            planned_vram_slab_bytes += (uint64_t)S_cls[c] * t.per_expert;
+        }
+    }
+    const uint64_t raw_mem_avail = mem_available_bytes();
+    const uint64_t mem_avail = (l0_.is_integrated_ && raw_mem_avail > planned_vram_slab_bytes)
+        ? (raw_mem_avail - planned_vram_slab_bytes)
+        : (l0_.is_integrated_ ? 0ULL : raw_mem_avail);
     const uint64_t mirror_need = pinned_store_bytes + 4 * GiB;
     const double host_gb = moe_opt_.host_gb;
     const bool full_mirror = host_gb < 0 ? mem_avail >= mirror_need : (uint64_t)(host_gb * (double)GiB) >= pinned_store_bytes;

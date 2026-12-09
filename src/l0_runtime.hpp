@@ -1,4 +1,5 @@
 #pragma once
+#include "arch_detect.hpp"
 #include "env_flag.hpp"
 #include "host_profile.hpp"
 #include <level_zero/ze_api.h>
@@ -55,7 +56,9 @@ public:
     std::string device_name_;
     uint32_t device_id_ = 0;
     uint32_t ip_version_ = 0;
-    std::string arch_tag_; // "bmg_g21" (B50/B60/B580), "bmg_g31" (B65/B70), or "" (SPIR-V JIT)
+    std::string arch_tag_; // "bmg_g21", "bmg_g31", "ptl_h", "ptl_u", or "" (SPIR-V JIT)
+    bool is_integrated_ = false; // true on integrated GPUs with unified system memory (e.g. Panther Lake Arc B390)
+    bool is_xe3() const { return is_xe3_arch(ip_version_, arch_tag_); }
     bool force_spirv_ = false;
     bool dma_fault_poisoned_ = false;
     bool try_drain_for_teardown() noexcept;
@@ -185,6 +188,7 @@ public:
         uint64_t vram_bytes = 0;
         uint32_t device_id = 0;
         std::string arch_tag;
+        bool is_integrated = false;
     };
 
     static void list_devices();
@@ -199,6 +203,7 @@ public:
 
     ze_module_handle_t load_zebin(const std::string& path);
     ze_module_handle_t load_spirv(const std::string& path, const std::string& build_flags);
+    bool has_module(const std::string& kernel_dir, const std::string& stem) const;
     ze_module_handle_t load_module(const std::string& kernel_dir, const std::string& stem,
                                    const std::string& jit_build_flags = "-cl-std=CL3.0 -cl-fp32-correctly-rounded-divide-sqrt -cl-intel-256-GRF-per-thread");
     void check_vram_budget(size_t extra_bytes, const char* what) const;

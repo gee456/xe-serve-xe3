@@ -39,9 +39,9 @@ void L0Runtime::list_devices() {
             if (props.type != ZE_DEVICE_TYPE_GPU) continue;
             uint32_t ip_major = (ip_ext.ipVersion >> 22) & 0x3FFu;
             uint32_t ip_minor = (ip_ext.ipVersion >> 14) & 0xFFu;
-            const char* arch = "spirv-jit";
-            if ((ip_major == 20 && ip_minor == 1) || (props.deviceId & 0xFFF0u) == 0xE200u || (props.deviceId & 0xFFF0u) == 0xE210u) arch = "bmg_g21";
-            else if ((ip_major == 20 && ip_minor == 2) || (props.deviceId & 0xFFF0u) == 0xE220u) arch = "bmg_g31";
+            const std::string arch_tag = detect_gpu_arch_tag(ip_ext.ipVersion, props.deviceId);
+            const char* arch = arch_tag.empty() ? "spirv-jit" : arch_tag.c_str();
+            const bool integrated = (props.flags & ZE_DEVICE_PROPERTY_FLAG_INTEGRATED) != 0;
             uint64_t vram = 0;
             uint32_t mc = 0;
             zeDeviceGetMemoryProperties(dev, &mc, nullptr);
@@ -51,10 +51,10 @@ void L0Runtime::list_devices() {
                 zeDeviceGetMemoryProperties(dev, &mc, mp.data());
                 vram = mp[0].totalSize;
             }
-            std::printf("  [%d] %s | pci=0x%04x | ip=%u.%u.%u | arch=%s | VRAM=%.2f GiB\n",
+            std::printf("  [%d] %s | pci=0x%04x | ip=%u.%u.%u | arch=%s | %s=%.2f GiB\n",
                         idx++, props.name, props.deviceId,
                         ip_major, ip_minor, ip_ext.ipVersion & 0x3FFFu,
-                        arch, vram / 1073741824.0);
+                        arch, integrated ? "iGPU/shared" : "VRAM", vram / 1073741824.0);
         }
     }
     if (idx == 0) {
@@ -82,11 +82,9 @@ std::vector<L0Runtime::GpuDeviceInfo> L0Runtime::probe_devices() {
             props.pNext = &ip_ext;
             if (zeDeviceGetProperties(dev, &props) != ZE_RESULT_SUCCESS) continue;
             if (props.type != ZE_DEVICE_TYPE_GPU) continue;
-            uint32_t ip_major = (ip_ext.ipVersion >> 22) & 0x3FFu;
-            uint32_t ip_minor = (ip_ext.ipVersion >> 14) & 0xFFu;
-            std::string arch = "spirv-jit";
-            if ((ip_major == 20 && ip_minor == 1) || (props.deviceId & 0xFFF0u) == 0xE200u || (props.deviceId & 0xFFF0u) == 0xE210u) arch = "bmg_g21";
-            else if ((ip_major == 20 && ip_minor == 2) || (props.deviceId & 0xFFF0u) == 0xE220u) arch = "bmg_g31";
+            const std::string arch_tag = detect_gpu_arch_tag(ip_ext.ipVersion, props.deviceId);
+            const std::string arch = arch_tag.empty() ? "spirv-jit" : arch_tag;
+            const bool integrated = (props.flags & ZE_DEVICE_PROPERTY_FLAG_INTEGRATED) != 0;
             uint64_t vram = 0;
             uint32_t mc = 0;
             if (zeDeviceGetMemoryProperties(dev, &mc, nullptr) == ZE_RESULT_SUCCESS && mc > 0) {
@@ -96,7 +94,7 @@ std::vector<L0Runtime::GpuDeviceInfo> L0Runtime::probe_devices() {
                     vram = mp[0].totalSize;
                 }
             }
-            out.push_back(GpuDeviceInfo{props.name, vram, props.deviceId, arch});
+            out.push_back(GpuDeviceInfo{props.name, vram, props.deviceId, arch, integrated});
         }
     }
     return out;
@@ -213,19 +211,8 @@ L0Runtime::L0Runtime(int device_idx, ze_context_handle_t shared_ctx) {
     ts_mask_ = (props.kernelTimestampValidBits >= 64) ? UINT64_MAX : ((1ULL << props.kernelTimestampValidBits) - 1ULL);
 
     ip_version_ = ip_ext.ipVersion;
-    uint32_t ip_major = (ip_version_ >> 22) & 0x3FFu;
-    uint32_t ip_minor = (ip_version_ >> 14) & 0xFFu;
-    if (ip_major == 20 && ip_minor == 1) {
-        arch_tag_ = "bmg_g21"; // Intel Arc Pro B50 / B60 / Arc B580 / B570
-    } else if (ip_major == 20 && ip_minor == 2) {
-        arch_tag_ = "bmg_g31"; // Intel Arc Pro B65 / B70
-    } else if ((device_id_ & 0xFFF0u) == 0xE200u || (device_id_ & 0xFFF0u) == 0xE210u) {
-        arch_tag_ = "bmg_g21";
-    } else if ((device_id_ & 0xFFF0u) == 0xE220u) {
-        arch_tag_ = "bmg_g31";
-    } else {
-        arch_tag_.clear(); // Unknown Intel Xe stepping -> portable SPIR-V JIT fallback
-    }
+    is_integrated_ = (props.flags & ZE_DEVICE_PROPERTY_FLAG_INTEGRATED) != 0;
+    arch_tag_ = detect_gpu_arch_tag(ip_version_, device_id_);
 
     uint32_t mem_cnt = 0;
     zeDeviceGetMemoryProperties(device_, &mem_cnt, nullptr);
@@ -247,10 +234,11 @@ L0Runtime::L0Runtime(int device_idx, ze_context_handle_t shared_ctx) {
             }
         }
     }
-    std::printf("[L0] Device %d: %s (pci=0x%04x, ip=%u.%u.%u, arch=%s, VRAM=%.2f GiB)\n",
+    std::printf("[L0] Device %d: %s (pci=0x%04x, ip=%u.%u.%u, arch=%s, %s=%.2f GiB)\n",
                 device_idx, device_name_.c_str(), device_id_,
                 (ip_version_ >> 22) & 0x3FFu, (ip_version_ >> 14) & 0xFFu, ip_version_ & 0x3FFFu,
                 arch_tag_.empty() ? "spirv-jit" : arch_tag_.c_str(),
+                is_integrated_ ? "iGPU/shared" : "VRAM",
                 total_vram_bytes_ / 1073741824.0);
     std::printf("[L0] Device %d: uncompressed policy=%s, compression-hints extension=%s\n", device_idx,
                 uncompressed_policy_ == UncompressedPolicy::Peer ? "peer" :
@@ -440,17 +428,30 @@ ze_module_handle_t L0Runtime::load_spirv(const std::string& path, const std::str
     return mod;
 }
 
+bool L0Runtime::has_module(const std::string& kernel_dir, const std::string& stem) const {
+    if (!force_spirv_ && !arch_tag_.empty()) {
+        for (const auto& tag : aot_arch_candidates(arch_tag_)) {
+            if (std::ifstream(kernel_dir + "/" + stem + "_" + tag + ".bin", std::ios::binary).good()) {
+                return true;
+            }
+        }
+    }
+    return std::ifstream(kernel_dir + "/" + stem + ".spv", std::ios::binary).good();
+}
+
 ze_module_handle_t L0Runtime::load_module(const std::string& kernel_dir, const std::string& stem,
                                           const std::string& jit_build_flags) {
     if (!force_spirv_ && !arch_tag_.empty()) {
-        std::string aot = kernel_dir + "/" + stem + "_" + arch_tag_ + ".bin";
-        std::ifstream test(aot, std::ios::binary);
-        if (test.good()) {
-            try {
-                return load_zebin(aot);
-            } catch (const std::exception& e) {
-                std::fprintf(stderr, "[L0] AOT load failed for %s (%s); falling back to SPIR-V JIT\n",
-                             aot.c_str(), e.what());
+        for (const auto& tag : aot_arch_candidates(arch_tag_)) {
+            std::string aot = kernel_dir + "/" + stem + "_" + tag + ".bin";
+            std::ifstream test(aot, std::ios::binary);
+            if (test.good()) {
+                try {
+                    return load_zebin(aot);
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "[L0] AOT load failed for %s (%s); trying fallback\n",
+                                 aot.c_str(), e.what());
+                }
             }
         }
     }

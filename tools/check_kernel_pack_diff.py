@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Compare two xe-serve kernel packs (directories or .tar.gz archives) at the per-kernel
-machine-code (.text.*) level for both bmg_g21 and bmg_g31 AOT binaries.
+machine-code (.text.*) level for all Xe2 (bmg_g21, bmg_g31) and Xe3-LPG (ptl_h, ptl_u, ptl) AOT binaries.
 
 Exits 0 iff every changed/added/removed kernel is explicitly allow-listed (or no kernels
 changed). Prevents accidental IGC/kernel regressions from slipping into a release.
@@ -90,11 +90,12 @@ def main() -> int:
         bdir = extract_if_tarball(Path(args.baseline), tmp, "base")
         cdir = extract_if_tarball(Path(args.candidate), tmp, "cand")
 
-        bins_b = {p.name: p for p in sorted(bdir.glob("*_bmg_g*.bin"))}
-        bins_c = {p.name: p for p in sorted(cdir.glob("*_bmg_g*.bin"))}
+        arch_rx = re.compile(r"_(?:bmg_g\d+|ptl(?:_[hu])?)\.bin$")
+        bins_b = {p.name: p for p in sorted(bdir.glob("*.bin")) if arch_rx.search(p.name)}
+        bins_c = {p.name: p for p in sorted(cdir.glob("*.bin")) if arch_rx.search(p.name)}
         all_bins = sorted(set(bins_b) | set(bins_c))
         if not all_bins:
-            print("ERROR: No *_bmg_g*.bin files found!", file=sys.stderr)
+            print("ERROR: No *_bmg_g*.bin or *_ptl*.bin files found!", file=sys.stderr)
             return 2
 
         unexpected = []
@@ -102,7 +103,7 @@ def main() -> int:
         identical_kernels = 0
 
         for fname in all_bins:
-            mod = re.sub(r"_bmg_g\d+\.bin$", "", fname)
+            mod = arch_rx.sub("", fname)
             pb = bins_b.get(fname)
             pc = bins_c.get(fname)
             if pb is None or pc is None:

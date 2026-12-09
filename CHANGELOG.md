@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Xe3-LPG (Panther Lake / Intel Arc B390) architecture support:**
+  - `src/arch_detect.hpp` and `L0Runtime` now detect Panther Lake Xe3-LPG devices by Level-Zero IP version (`30.0.x` -> `ptl_h`, `30.1.x` -> `ptl_u`) and PCI ID fallback (`8086:b080/b082/b084/b086` Arc B390, `8086:b081/b083/b085/b087` Arc B370 -> `ptl_h`; `8086:b090/b0a0/b0b0` -> `ptl_u`), with ordered AOT fallback (`*_<arch>.bin` -> `*_ptl.bin` -> portable `*.spv` JIT).
+  - `kernels/build_all.sh` adds `AOT_DEVICES` selection (`auto` auto-enables `ptl_h` whenever the local `ocloc` supports Panther Lake; explicit `AOT_DEVICES=ptl_h` fails closed if unsupported) and updates the `_decode128` GRF occupancy gate from `grf != 128` to `grf > 128` so Xe3 Variable Registers per Thread (VRT) allocations `<= 128` GRF pass while still rejecting `> 128` GRF and any register spill.
+  - `L0Runtime` tracks `ZE_DEVICE_PROPERTY_FLAG_INTEGRATED` (`is_integrated_`), logs `iGPU/shared` memory on integrated GPUs, and reserves planned GPU MoE cache slabs out of `MemAvailable` in `Qwen4Engine` and `Gemma4Engine` so unified-memory iGPUs do not overcommit system RAM.
+  - Added CPU-only unit test `tests/test_arch_detect_cpu.cpp`, extended `tools/check_kernel_pack_diff.py` to cover `*_ptl*.bin`, and documented Panther Lake Arc B390 setup in `docs/HARDWARE-SETUP-GUIDE.md`.
+
 ## [0.12.0] - 2026-12-09
 
 > **Upgrading from `v0.11.x`?** Start with [`docs/AGENT-UPGRADE-v0.12.0.md`](docs/AGENT-UPGRADE-v0.12.0.md). All **25 AOT kernel modules** (**75 files** across `bmg_g21`, `bmg_g31`, and SPIR-V) compile with **`0 B` register spills**.

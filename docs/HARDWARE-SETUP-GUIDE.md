@@ -249,6 +249,32 @@ Make the checkpoint with `tools/quantize_gemma4_12b_xebit4.py` (steps in [`AGENT
 
 ---
 
+### I. `Intel Arc B390` (`Xe3-LPG`, Panther Lake `ptl_h`, PCI `8086:b080 / b082 / b084 / b086`)
+
+Panther Lake's `Arc B390` integrated GPU (`12` Xe3 cores, `96` XMX engines, native `SIMD16`, `16 MB` L2, unified LPDDR5X system memory) shares the same `SIMD16` + XMX DPAS + 2D block I/O kernel ISA family as Battlemage (`Xe2`), plus Xe3 Variable Registers per Thread (VRT).
+
+- **Linux prerequisites:** upstream `xe` DRM kernel (`6.13`–`6.17+` depending on stepping) and `intel-compute-runtime` `26.01+` (`libze-intel-gpu1` + `intel-ocloc` with Panther Lake support).
+- **Build native Xe3-LPG AOT kernels (0-spill verified):**
+  ```bash
+  # Build only Xe3-LPG (ptl_h) + portable SPIR-V:
+  AOT_DEVICES=ptl_h bash kernels/build_all.sh
+  # Or build all targets (bmg_g21 + bmg_g31 + ptl_h auto-detected when ocloc supports PTL):
+  bash kernels/build_all.sh
+  cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+  ./build/xe-serve --list-devices   # verifies arch=ptl_h and iGPU/shared memory size
+  ```
+  If `*_ptl_h.bin` (or `*_ptl.bin`) is absent or fails stepping validation, `L0Runtime` automatically falls back to portable SPIR-V JIT (`kernels/*.spv`).
+- **Unified-memory launch guidance (`32 GB`+ LPDDR5X systems):**
+  - GPU allocations and host RAM share physical LPDDR5X memory (`L0Runtime` logs `iGPU/shared=... GiB` and accounts for planned GPU MoE cache slabs when sizing host MoE tiers).
+  - Start with `Gemma-4 12B Dense (XeBit4)` (`8.82 GiB` resident @ `32K`) or `Qwen4-35B-A3B-XeBit4.3` with `--moe-cache-slots auto --kv-quant int8 --max-seq 32768 --no-vision --no-mtp`:
+    ```bash
+    ./build/xe-serve --model /path/to/Qwen4-35B-A3B-XeBit4.3 \
+      --moe-cache-slots auto --kv-quant int8 --max-seq 32768 --no-vision --no-mtp --serve
+    ```
+  - **Needs native test:** No native `Arc B390` (`ptl_h`) prefill/decode speeds or live `ndiff = 0` parity receipts have been measured yet.
+
+---
+
 ## 3. Agent Quick-Reference Flags (`v0.10.0`)
 
 | Goal | Exact Flags | Notes |

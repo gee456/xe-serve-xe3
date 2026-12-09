@@ -836,13 +836,17 @@ void Gemma4Engine::init_moe_cache() {
             bytes_per_expert_all_layers / 1048576.0);
         throw std::runtime_error(buf);
     }
+    // On integrated GPUs (unified memory), GPU MoE cache slabs share system RAM with the pinned host mirror.
+    const uint64_t planned_vram_bytes = l0_.is_integrated_ ? ((uint64_t)K * bytes_per_expert_all_layers) : 0ULL;
     const uint64_t mem_avail = mem_available_bytes();
-    if (mem_avail < pinned_store_bytes + 4 * GiB) {
+    if (mem_avail < pinned_store_bytes + planned_vram_bytes + 4 * GiB) {
         char buf[384];
         std::snprintf(buf, sizeof(buf),
-            "Fail-closed: --moe-cache-slots needs the routed experts mirrored in pinned host RAM (%.2f GiB) plus 4 GiB headroom, "
+            "Fail-closed: --moe-cache-slots needs the routed experts mirrored in pinned host RAM (%.2f GiB%s) plus 4 GiB headroom, "
             "but MemAvailable is %.2f GiB. Free host RAM or use a card with more VRAM.",
-            pinned_store_bytes / (double)GiB, mem_avail / (double)GiB);
+            pinned_store_bytes / (double)GiB,
+            l0_.is_integrated_ ? " plus unified-memory GPU cache slabs" : "",
+            mem_avail / (double)GiB);
         throw std::runtime_error(buf);
     }
 
